@@ -38,7 +38,7 @@ from variants import Format, Resolution, router as export_router  # noqa: E402
 from config import COOKIES_FILE, DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.include_router(export_router)
 app.add_middleware(
@@ -785,17 +785,19 @@ def patch_clip(cid: str, body: ClipPatch):
         raise HTTPException(400, "preset caption tidak ada")
     if "hook_title" in data:
         data["hook_title"] = (data["hook_title"] or "").strip()[:100] or c["hook_title"]
+    has_segs = False
     if "segments" in data:
         segs = _clean_segments(data["segments"] or [], max_dur=max_dur)
         if data["segments"] and not segs:
             raise HTTPException(400, "Minimal 1 potongan segmen valid (>= 0.5 detik)")
         data["segments"] = json.dumps(segs, ensure_ascii=False)
         if segs:
+            has_segs = True
             if sum(x["e"] - x["s"] for x in segs) < 1.5:
                 raise HTTPException(400, "Total durasi potongan minimal 1.5 detik")
             data["start_s"] = min(x["s"] for x in segs)
             data["end_s"] = max(max(x["e"] for x in segs), data["start_s"] + 0.5)
-    elif "start_s" in data or "end_s" in data:
+    if not has_segs and ("start_s" in data or "end_s" in data):
         s_ = round(max(0.0, float(data.get("start_s", c["start_s"]))), 3)
         e_ = round(max(0.0, float(data.get("end_s", c["end_s"]))), 3)
         if max_dur and max_dur > 0:
@@ -992,7 +994,7 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
     c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
     if not c:
         raise HTTPException(404, "klip tidak ada")
-    s = db.one("SELECT width, height, duration_s FROM sessions WHERE id=?", (c["session_id"],))
+    s = db.one("SELECT width, height, duration_s, heatmap FROM sessions WHERE id=?", (c["session_id"],))
     max_dur = float(s["duration_s"]) if s and s.get("duration_s") else None
     tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (c["session_id"],))
     ct = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (cid,))
@@ -1031,6 +1033,10 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
                 "src_s": round(ws, 3), "seg": si,
             })
         offset += se - ss
+    try:
+        heatmap = json.loads(s["heatmap"] or "[]") if s and s.get("heatmap") else []
+    except Exception:
+        heatmap = []
     return {
         "clip": c, "words": out, "timeline": timeline,
         "style": styles.get(c["caption_style_id"]),
@@ -1040,6 +1046,7 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
             "duration_s": s["duration_s"] if s else c["end_s"],
         },
         "facecam": fc,
+        "heatmap": heatmap,
     }
 
 
