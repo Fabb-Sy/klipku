@@ -8,6 +8,7 @@ import asyncio
 import json
 import math
 import platform
+import secrets
 import sys
 import threading
 from pathlib import Path
@@ -38,7 +39,7 @@ from variants import Format, Resolution, router as export_router  # noqa: E402
 from config import COOKIES_FILE, DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.include_router(export_router)
 app.add_middleware(
@@ -50,11 +51,24 @@ app.add_middleware(
 )
 
 
+def _assert_web_upload_path(path: Path) -> None:
+    """Di mode Web (Docker), batasi akses file lokal hanya ke folder uploads internal."""
+    if not config.WEB:
+        return
+    uploads_root = (config.DATA / "uploads").resolve()
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(400, "File tidak ditemukan") from exc
+    if uploads_root not in resolved.parents:
+        raise HTTPException(403, "Akses path lokal dibatasi pada mode web")
+
+
 @app.middleware("http")
 async def check_token(request: Request, call_next):
     if request.method != "OPTIONS" and TOKEN:
-        got = request.headers.get("X-Klipku-Token") or request.query_params.get("t")
-        if got != TOKEN:
+        got = request.headers.get("X-Klipku-Token") or request.query_params.get("t") or ""
+        if not secrets.compare_digest(got.encode("utf-8"), TOKEN.encode("utf-8")):
             return JSONResponse({"detail": "token salah"}, status_code=401)
     try:
         return await call_next(request)
@@ -161,6 +175,8 @@ def put_settings(body: SettingsIn):
         raise HTTPException(400, "mode transkrip tidak dikenal")
     if "cookies_mode" in data and data["cookies_mode"] not in fetch.COOKIES_MODES:
         raise HTTPException(400, "mode cookies tidak dikenal")
+    if config.WEB and data.get("cookies_mode") == "browser":
+        raise HTTPException(403, "Mode cookies browser tidak tersedia di mode web")
     if "cookies_browser" in data and data["cookies_browser"] not in fetch.COOKIES_BROWSERS:
         raise HTTPException(400, "browser cookies tidak dikenal")
     if "theme" in data and data["theme"] not in ("dark", "glass", "light"):
@@ -177,6 +193,8 @@ def put_settings(body: SettingsIn):
         w["size"] = max(0.05, min(0.5, float(w["size"])))
         w["text"] = (w["text"] or "")[:60]
     if data.get("output_dir"):
+        if config.WEB:
+            raise HTTPException(403, "Folder output tidak dapat diubah di mode web")
         p = Path(data["output_dir"])
         try:
             p.mkdir(parents=True, exist_ok=True)
@@ -252,6 +270,7 @@ class PathIn(BaseModel):
 def put_watermark_image(body: PathIn):
     """Salin gambar logo ke folder data sebagai PNG (ffmpeg mengonversi JPG/WEBP/PNG)."""
     src = Path(body.path)
+    _assert_web_upload_path(src)
     if not src.is_file():
         raise HTTPException(400, "File gambar tidak ditemukan")
     with TemporaryDirectory(dir=pipeline.WATERMARK_IMG.parent) as directory:
@@ -284,7 +303,10 @@ def whisper_download(name: str):
 @app.delete("/models/whisper/{name}")
 def whisper_delete(name: str):
     import whisper_local
-    whisper_local.delete(name)
+    try:
+        whisper_local.delete(name)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
     return whisper_local.status()
 
 
@@ -514,6 +536,7 @@ def create_session(body: SessionIn):
         if not u.lower().startswith(("http://", "https://")):
             raise HTTPException(400, f"Link harus diawali http:// atau https:// ({u[:60]})")
     if body.file_path:
+        _assert_web_upload_path(Path(body.file_path))
         try:
             exists = Path(body.file_path).is_file()
         except OSError as e:
