@@ -15,8 +15,8 @@ const K = window.klipku || {
 
 // Konfigurasi Kreator untuk layar awal & tombol "Dukung Kreator".
 const CREATOR = {
-  youtubeHandle: '@misterisia',
-  youtubeUrl: 'https://www.youtube.com/@misterisia?sub_confirmation=1',
+  youtubeHandle: '@klipku.studio',
+  youtubeUrl: 'https://www.youtube.com/@klipku.studio?sub_confirmation=1',
   saweriaUrl: 'https://saweria.co/rayacill',
 };
 
